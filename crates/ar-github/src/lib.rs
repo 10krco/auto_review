@@ -364,6 +364,20 @@ impl ar_forge::ReviewHost for InstallationReviewHost {
     }
 
     #[inline]
+    async fn get_outcome_diff(
+        &self,
+        owner: &str,
+        repo: &str,
+        base: &str,
+        head: &str,
+    ) -> Result<ar_forge::OutcomeDiff, ar_forge::HostError> {
+        self.client
+            .get_outcome_diff(owner, repo, base, head, &self.installation_token)
+            .await
+            .map_err(|error| host_error(&error))
+    }
+
+    #[inline]
     async fn get_pr_diff(
         &self,
         owner: &str,
@@ -1204,6 +1218,46 @@ impl Client {
         }
 
         Ok(Some(body))
+    }
+
+    /// GitHub's three-dot diff only describes the posted coordinates if
+    /// that immutable SHA is the actual merge base.
+    async fn get_outcome_diff(
+        &self,
+        owner: &str,
+        repo: &str,
+        base: &str,
+        head: &str,
+        token: &str,
+    ) -> Result<ar_forge::OutcomeDiff, Error> {
+        #[derive(serde::Deserialize)]
+        struct Commit {
+            sha: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct Metadata {
+            files: Vec<ar_forge::ChangedFile>,
+            merge_base_commit: Commit,
+        }
+        let url = self.url(&format!(
+            "repos/{owner}/{repo}/compare/{base}...{head}?per_page=1"
+        ))?;
+        let metadata: Metadata = self.get_with_installation_token(url, token).await?;
+        // The first page lists at most 300 files. At that boundary a
+        // complete inventory and a truncated one are indistinguishable.
+        if metadata.merge_base_commit.sha != base || metadata.files.len() >= 300 {
+            return Err(Error::Api {
+                status: 200,
+                body: "unverified base or incomplete comparison inventory".to_owned(),
+            });
+        }
+        Ok(ar_forge::OutcomeDiff {
+            diff: self
+                .get_compare_diff(owner, repo, base, head, token)
+                .await?,
+            inventory: Some(metadata.files),
+            path_evidence: HashMap::new(),
+        })
     }
 
     /// Fetch a pull request.

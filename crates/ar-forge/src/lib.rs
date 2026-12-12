@@ -3,6 +3,7 @@
 use async_trait::async_trait;
 use core::iter::once;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 #[error("repository host error: {message}")]
@@ -330,6 +331,23 @@ pub trait ReviewHost: Send + Sync {
         )))
     }
 
+    /// Compare from the posted tree, never from a different merge base.
+    /// Hosts whose compare route uses a merge base must override this.
+    #[inline]
+    async fn get_outcome_diff(
+        &self,
+        owner: &str,
+        repo: &str,
+        base: &str,
+        head: &str,
+    ) -> Result<OutcomeDiff, HostError> {
+        Ok(OutcomeDiff {
+            diff: self.get_compare_diff(owner, repo, base, head).await?,
+            inventory: None,
+            path_evidence: HashMap::new(),
+        })
+    }
+
     async fn get_pr_diff(
         &self,
         owner: &str,
@@ -537,6 +555,27 @@ pub struct ChangedFile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_filename: Option<String>,
     pub status: String,
+}
+
+/// Evidence from comparing the same path in two Git trees.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathEvidence {
+    Changed,
+    Unchanged,
+}
+
+/// Direct tree comparison and optional independent evidence of coverage.
+#[expect(
+    clippy::exhaustive_structs,
+    reason = "workspace host adapters construct comparisons by struct literal"
+)]
+pub struct OutcomeDiff {
+    /// Unified Git diff on the posted coordinates.
+    pub diff: String,
+    /// First-page comparison inventory when the provider offers one.
+    pub inventory: Option<Vec<ChangedFile>>,
+    /// Paths independently compared by blob ID and file mode.
+    pub path_evidence: HashMap<String, PathEvidence>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
